@@ -906,7 +906,7 @@ export default definePlugin({
         addServerListElement(ServerListRenderPosition.Above, this.renderButton);
         if (!IS_DEV && !IS_WEB && !IS_UPDATER_DISABLED && Settings.autoUpdate) {
             updateRetryTimer = setTimeout(retryUpdate, updateRetryMinutes[0] * 60_000, 0);
-            updateCheckTimer = setInterval(checkUpdate, 2 * 60 * 60_000);
+            updateCheckTimer = setInterval(checkUpdate, 60 * 60_000);
         }
     },
 
