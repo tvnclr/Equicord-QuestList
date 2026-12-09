@@ -882,10 +882,7 @@ async function installUpdate() {
 }
 
 async function retryUpdate(attempt: number) {
-    if (updateError === undefined && changes) {
-        if (changes.length && !isOutdated) notifyUpdated();
-        return;
-    }
+    if (updateError === undefined && changes) return;
     if (updateError !== undefined && await installUpdate()) return;
     if (++attempt < updateRetryMinutes.length) updateRetryTimer = setTimeout(retryUpdate, updateRetryMinutes[attempt] * 60_000, attempt);
 }
