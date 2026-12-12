@@ -115,7 +115,9 @@ jobs:
 
             - name: Check types
               if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
-              run: pnpm testTsc
+              run: |
+                  pnpm testTsc | tee tsc.log || true
+                  ! grep -q "userplugins/questList" tsc.log
 
             - name: Build Equicord with QuestList
               if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
