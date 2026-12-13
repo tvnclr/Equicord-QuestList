@@ -2,7 +2,7 @@ name: QuestList
 
 on:
     schedule:
-        - cron: "17 * * * *"
+        - cron: "7,22,37,52 * * * *"
     workflow_dispatch:
     push:
         branches:
@@ -26,12 +26,17 @@ env:
     GH_REPO: ${{ github.repository }}
 
 jobs:
-    build:
-        name: Sync, build and release
-        runs-on: windows-2025
-        defaults:
-            run:
-                shell: bash
+    plan:
+        name: Sync and decide
+        runs-on: ubuntu-latest
+        outputs:
+            skip: ${{ steps.sync.outputs.skip == 'true' || steps.version.outputs.skip == 'true' }}
+            version: ${{ steps.version.outputs.version }}
+            numeric: ${{ steps.version.outputs.numeric }}
+            tag: ${{ steps.version.outputs.tag }}
+            title: ${{ steps.version.outputs.title }}
+            prerelease: ${{ steps.version.outputs.prerelease }}
+            head: ${{ steps.version.outputs.head }}
 
         steps:
             - name: Checkout
@@ -64,7 +69,7 @@ jobs:
                   fi
 
             - name: Keep upstream workflows off
-              run: gh workflow list --all --json name,state --jq '.[] | select(.state == "active" and .name != "QuestList") | .name' | tr -d '\r' | while read -r name; do gh workflow disable "$name"; done
+              run: gh workflow list --all --json name,state --jq '.[] | select(.state == "active" and (.name | startswith("QuestList") | not)) | .name' | while read -r name; do gh workflow disable "$name"; done
 
             - name: Version
               if: steps.sync.outputs.skip != 'true'
@@ -86,6 +91,9 @@ jobs:
                           echo "skip=true" >> "$GITHUB_OUTPUT"
                           exit 0
                       fi
+                      while target=$(gh release view "v$day-dev.$n" --json targetCommitish --jq .targetCommitish 2>/dev/null) && [ "$target" != "$head" ]; do
+                          n=$((n + 1))
+                      done
                       version="$day-dev.$n"
                       numeric="$day.$n"
                       tag="v$version"
@@ -102,43 +110,89 @@ jobs:
                   } >> "$GITHUB_OUTPUT"
                   echo "Building $title"
 
+            - name: Check the Equicord updater
+              if: github.ref == 'refs/heads/main' && steps.sync.outputs.skip != 'true'
+              run: |
+                  expected=$(cat questlist/updater.sha256)
+                  actual=$(git ls-files src/main/updater src/utils/updater.ts | sort | while read -r f; do git show "HEAD:$f"; done | sha256sum | cut -d' ' -f1)
+                  if [ "$actual" != "$expected" ]; then
+                      echo "::error::Equicord changed its updater, so this build is held back. Check that QuestList releases still work with it, then put $actual in questlist/updater.sha256."
+                      exit 1
+                  fi
+                  echo "The Equicord updater is the one QuestList was checked against."
+
+    watch:
+        name: Watch Equicord
+        needs: plan
+        if: needs.plan.outputs.skip != 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.plan.outputs.head }}
+
+            - name: Check the update notice QuestList replaces
+              run: |
+                  grep -qF '"Equicord has been updated!"' src/Vencord.ts || { echo "::error::Equicord changed the text of its update notice, so QuestList no longer replaces it. Update the text in src/userplugins/questList/index.tsx."; exit 1; }
+                  echo "QuestList still replaces the Equicord update notice."
+
+    build:
+        name: Build and release
+        needs: plan
+        if: needs.plan.outputs.skip != 'true'
+        runs-on: windows-2025
+        defaults:
+            run:
+                shell: bash
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.plan.outputs.head }}
+
             - name: Setup PNPM
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
               with:
                   runtime: node@v24
                   require-lockfile: true
 
             - name: Install dependencies
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               run: pnpm install --frozen-lockfile
 
             - name: Check types
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               run: |
-                  pnpm testTsc | tee tsc.log || true
-                  ! grep -q "userplugins/questList" tsc.log
+                  set +e
+                  pnpm testTsc > tsc.log 2>&1
+                  code=$?
+                  set -e
+                  cat tsc.log
+                  if grep -q "userplugins/questList" tsc.log; then
+                      echo "::error::QuestList has type errors."
+                      exit 1
+                  fi
+                  if [ "$code" != 0 ] && ! grep -qE "error TS[0-9]+" tsc.log; then
+                      echo "::error::The type check failed without naming a file."
+                      exit 1
+                  fi
 
             - name: Build Equicord with QuestList
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               run: pnpm buildStandalone
 
             - name: Check the build
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               run: |
                   asar=dist/desktop.asar
                   test -s "$asar" || { echo "::error::$asar is missing"; exit 1; }
                   grep -q -a "vc-questlist" "$asar" || { echo "::error::QuestList is not in the build"; exit 1; }
                   grep -q -a "tvnclr/Equicord-QuestList" "$asar" || { echo "::error::The updater does not point at this repository"; exit 1; }
-                  grep -q -a "${{ steps.version.outputs.head }}" "$asar" || { echo "::error::The build hash does not match the commit"; exit 1; }
+                  grep -q -a "${{ needs.plan.outputs.head }}" "$asar" || { echo "::error::The build hash does not match the commit"; exit 1; }
                   echo "desktop.asar: $(stat -c %s "$asar") bytes, QuestList and updater OK"
 
             - name: Build QuestList Repair
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
-              run: dotnet build questlist/repair -c Release -nologo -p:Version=${{ steps.version.outputs.numeric }} -p:InformationalVersion=${{ steps.version.outputs.version }}
+              run: dotnet build questlist/repair -c Release -nologo -p:Version=${{ needs.plan.outputs.numeric }} -p:InformationalVersion=${{ needs.plan.outputs.version }}
 
             - name: Check the app strings
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               shell: pwsh
               run: |
                   $p = Start-Process questlist/repair/bin/Release/net48/QuestListRepair.exe -ArgumentList "--check-strings", "--out", "strings.txt" -Wait -PassThru
@@ -146,25 +200,44 @@ jobs:
                   exit $p.ExitCode
 
             - name: Make the installer
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               run: cp questlist/repair/bin/Release/net48/QuestListRepair.exe QuestList-Setup.exe
 
             - name: Release
-              if: steps.sync.outputs.skip != 'true' && steps.version.outputs.skip != 'true'
               run: |
-                  tag="${{ steps.version.outputs.tag }}"
-                  if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then
-                      notes="Test build of QuestList ${{ steps.version.outputs.version }}. It may have bugs. Installs from this build do not update themselves to other test builds."
+                  tag="${{ needs.plan.outputs.tag }}"
+                  if [ "${{ needs.plan.outputs.prerelease }}" = "true" ]; then
+                      notes="Test build of QuestList ${{ needs.plan.outputs.version }}. It may have bugs. Installs from this build do not update themselves to other test builds."
                       flags="--prerelease"
                   else
-                      notes="QuestList ${{ steps.version.outputs.version }}, built on Equicord commit ${{ steps.version.outputs.head }}."
+                      notes="QuestList ${{ needs.plan.outputs.version }}, built on Equicord commit ${{ needs.plan.outputs.head }}."
                       flags="--latest"
                   fi
                   if gh release view "$tag" > /dev/null 2>&1; then
                       gh release upload "$tag" dist/desktop.asar QuestList-Setup.exe --clobber
                   else
                       gh release create "$tag" dist/desktop.asar QuestList-Setup.exe \
-                          --target "${{ steps.version.outputs.head }}" \
-                          --title "${{ steps.version.outputs.title }}" \
+                          --target "${{ needs.plan.outputs.head }}" \
+                          --title "${{ needs.plan.outputs.title }}" \
                           --notes "$notes" $flags
                   fi
+
+            - name: Check the published files
+              run: |
+                  tag="${{ needs.plan.outputs.tag }}"
+                  mkdir -p published
+                  for attempt in 1 2 3; do
+                      gh release download "$tag" -p desktop.asar -p QuestList-Setup.exe -D published --clobber && break
+                      sleep 15
+                  done
+                  if [ "$(sha256sum < dist/desktop.asar)" = "$(sha256sum 2>/dev/null < published/desktop.asar)" ] && [ "$(sha256sum < QuestList-Setup.exe)" = "$(sha256sum 2>/dev/null < published/QuestList-Setup.exe)" ]; then
+                      echo "The published files match the build."
+                      exit 0
+                  fi
+                  echo "::error::The files published in $tag do not match the build."
+                  if [ "${{ needs.plan.outputs.prerelease }}" != "true" ]; then
+                      previous=$(gh release list --exclude-pre-releases --limit 2 --json tagName --jq '.[1].tagName')
+                      gh release edit "$tag" --prerelease
+                      gh release edit "$previous" --latest
+                      echo "::error::$tag was moved to pre-release and $previous is Latest again, so installs go back to it."
+                  fi
+                  exit 1

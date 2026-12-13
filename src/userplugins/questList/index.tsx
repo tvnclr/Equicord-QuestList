@@ -19,6 +19,7 @@
  *  Este plugin não tem lógica de conclusão própria, não faz chamada de API e não aplica patch.
  */
 
+import { popNotice, VENCORD_NOTICE_TYPE } from "@api/Notices";
 import { showNotification } from "@api/Notifications";
 import { isPluginEnabled, plugins } from "@api/PluginManager";
 import { addServerListElement, removeServerListElement, ServerListRenderPosition } from "@api/ServerList";
@@ -29,7 +30,7 @@ import { classNameFactory } from "@utils/css";
 import { relaunch } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { changes, isOutdated, updateError } from "@utils/updater";
-import type { Quest } from "@vencord/discord-types";
+import type { Notice, Quest } from "@vencord/discord-types";
 import { DefaultExtractAndLoadChunksRegex, extractAndLoadChunksLazy, filters, find, findByCodeLazy } from "@webpack";
 import { closeModal, Modal, NavigationRouter, openModal, QuestStore, showToast, Tooltip, useEffect, useReducer, useRef, UserStore, useState, useStateFromStores } from "@webpack/common";
 
@@ -899,6 +900,14 @@ export default definePlugin({
     dependencies: ["ServerListAPI"],
     settings,
     managedStyle,
+
+    flux: {
+        NOTICE_SHOW({ notice }: { notice: Notice; }) {
+            if (notice.type !== VENCORD_NOTICE_TYPE || notice.message !== "Equicord has been updated!") return;
+            setTimeout(popNotice);
+            notifyUpdated();
+        },
+    },
 
     renderButton: ErrorBoundary.wrap(QuestListButton, { noop: true }),
 

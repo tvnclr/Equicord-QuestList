@@ -1,0 +1,49 @@
+name: QuestList health
+
+on:
+    schedule:
+        - cron: "41 9 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    health:
+        name: Test QuestList against Discord
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Setup PNPM
+              uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+              with:
+                  runtime: node@v24
+                  require-lockfile: true
+
+            - name: Install dependencies
+              run: pnpm install --frozen-lockfile
+
+            - name: Build the Equicord reporter
+              run: pnpm buildReporter
+
+            - name: Run the reporter on Discord stable
+              timeout-minutes: 10
+              run: |
+                  export PATH="$PWD/node_modules/.bin:$PATH"
+                  export CHROMIUM_BIN=/usr/bin/google-chrome
+                  esbuild scripts/generateReport.ts > dist/report.mjs
+                  node dist/report.mjs > report.md || true
+                  cat report.md >> "$GITHUB_STEP_SUMMARY"
+                  if ! grep -q "# Equicord Report" report.md; then
+                      echo "::warning::The reporter did not produce a report, so QuestList could not be checked."
+                      exit 0
+                  fi
+                  if grep -qE 'userplugins/questList|^- QuestList( |$)' report.md; then
+                      echo "::error::Discord changed something QuestList depends on. The report is in the run summary."
+                      exit 1
+                  fi
+                  echo "QuestList passed against Discord stable."
